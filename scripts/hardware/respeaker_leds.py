@@ -43,16 +43,16 @@ class Ring:
             indexes = range(12)
             color = blue
         elif state == "RIGHT":
-            indexes = self.layout["front_right_to_right"]
+            indexes = (self.layout["front_right_to_right"] + self.layout["right_to_back_right"])
             color = green
         elif state == "LEFT":
-            indexes = self.layout["left_to_front_left"]
+            indexes = (self.layout["back_left_to_left"] + self.layout["left_to_front_left"])
             color = green
         elif state == "FRONT":
             indexes = self.layout["front"]
             color = green
-        elif state == "UNCLEAR":
-            indexes = range(12)
+        elif state == "BACK":
+            indexes = self.layout["back"]
             color = amber
         elif state == "LIMIT":
             indexes = range(12)

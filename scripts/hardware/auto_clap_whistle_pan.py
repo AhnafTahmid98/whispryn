@@ -10,6 +10,7 @@ import urllib.request
 
 import usb.core
 from respeaker_leds import Ring
+from whispryn_direction_map import graph_angle, classify_raw
 
 # Existing Whispryn dashboard
 URL = "http://127.0.0.1:8765/api/status"
@@ -20,51 +21,26 @@ RIGHT_LIMIT = 871.0
 LEFT_LIMIT = 2506.0
 STEP_US = 40.0
 
-# Measured ReSpeaker directions
-REFS = {
-    "RIGHT": 44.5,
-    "FRONT": 90.0,
-    "LEFT": 130.0,
-}
-
-ZONE_DEG = 18.0
+# Direction calibration is in whispryn_direction_map.py
 COOLDOWN_S = 2.0
 ACTIVE_WINDOW_S = 30.0
 I2C_SLAVE = 0x0703
 
 
-def side_of(angle):
-    """Use measured front-facing direction zones.
-
-    Unvalidated rear directions must not command PAN.
-    """
-    if not 0 <= angle < 360:
-        return "UNCLEAR"
-
-    if 0 <= angle <= 70:
-        return "RIGHT"
-
-    if 75 <= angle <= 108:
-        return "FRONT"
-
-    if 113 <= angle <= 165:
-        return "LEFT"
-
-    return "UNCLEAR"
+def side_of(raw_angle):
+    return classify_raw(raw_angle)
 
 
 def direction_decision(angles):
-    """Require four of six recent readings to agree."""
+    """Four of six readings must agree before moving."""
     if len(angles) < 6:
-        return "UNCLEAR"
+        return None
 
-    counts = collections.Counter(side_of(a) for a in angles)
+    counts = collections.Counter(
+        side_of(a) for a in angles
+    )
     direction, count = counts.most_common(1)[0]
-
-    if direction == "UNCLEAR" or count < 4:
-        return "UNCLEAR"
-
-    return direction
+    return direction if count >= 4 else None
 
 
 class Pan:
@@ -264,9 +240,10 @@ def main():
 
                             print(
                                 f"\nSOUND: {label.upper()} | "
-                                f"ANGLES: {list(angles)} | "
+                                f"RAW: {list(angles)} | "
+                                f"GRAPH: {[graph_angle(a) for a in angles]} | "
                                 f"SIDES: {[side_of(a) for a in angles]} | "
-                                f"DECISION: {direction}",
+                                f"DECISION: {direction or 'NO_CONSENSUS'}",
                                 flush=True,
                             )
                             before = pan.position
@@ -288,15 +265,14 @@ def main():
                                 move_pan_smooth(pan, target)
                                 action = f"MOVING {direction}"
                             else:
-                                action = f"HOLD: {direction}"
+                                action = f"HOLD: {direction or 'NO_CONSENSUS'}"
 
-                            led_state = (
-                                "LIMIT"
-                                if action.startswith("OUT_OF_PAN_RANGE")
-                                else direction
-                                if direction in ("RIGHT", "LEFT", "FRONT")
-                                else "UNCLEAR"
-                            )
+                            if action.startswith("OUT_OF_PAN_RANGE"):
+                                led_state = "LIMIT"
+                            elif direction is None:
+                                led_state = "ACTIVE"
+                            else:
+                                led_state = direction
                             leds.show(led_state)
                             led_hold_until = time.monotonic() + 1.5
 
@@ -307,7 +283,7 @@ def main():
                             )
 
                             # Restart inactivity timer only for an accepted direction.
-                            if direction in ("RIGHT", "LEFT", "FRONT"):
+                            if direction in ("RIGHT", "LEFT", "FRONT", "BACK"):
                                 active_deadline = time.monotonic() + ACTIVE_WINDOW_S
 
                             last_event = time.monotonic()
