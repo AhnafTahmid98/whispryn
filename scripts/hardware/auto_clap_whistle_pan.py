@@ -107,6 +107,23 @@ class Pan:
             os.close(self.fd)
 
 
+def move_pan_smooth(pan, target):
+    """Ramp PWM commands at a bounded rate."""
+    RATE_US_PER_SEC = 80.0
+    UPDATE_S = 0.02
+    target = max(RIGHT_LIMIT, min(LEFT_LIMIT, target))
+
+    while abs(target - pan.position) > 0.01:
+        change = min(
+            abs(target - pan.position),
+            RATE_US_PER_SEC * UPDATE_S,
+        )
+        if target < pan.position:
+            change = -change
+        pan.set_pulse(pan.position + change)
+        time.sleep(UPDATE_S)
+
+
 def model_label():
     """Read the existing trained Random Forest model."""
     with urllib.request.urlopen(URL, timeout=1.5) as response:
@@ -213,29 +230,37 @@ def main():
                         before = pan.position
 
                         if direction == "RIGHT":
-                            target = max(
-                                RIGHT_LIMIT,
-                                before - STEP_US,
-                            )
+                            requested = before - STEP_US
 
                         elif direction == "LEFT":
-                            target = min(
-                                LEFT_LIMIT,
-                                before + STEP_US,
-                            )
+                            requested = before + STEP_US
 
                         else:
-                            target = before
+                            requested = before
 
-                        if target != before:
-                            pan.set_pulse(target)
+                        target = max(RIGHT_LIMIT, min(LEFT_LIMIT, requested))
+
+                        if direction == "RIGHT" and before <= RIGHT_LIMIT + 0.01:
+                            action = "OUT_OF_PAN_RANGE: RIGHT"
+
+                        elif direction == "LEFT" and before >= LEFT_LIMIT - 0.01:
+                            action = "OUT_OF_PAN_RANGE: LEFT"
+
+                        elif target != before:
+                            move_pan_smooth(pan, target)
+                            action = f"MOVING {direction}"
+
+                        elif direction == "BACK":
+                            action = "BACK: OUTSIDE TRACKING AREA"
+
+                        else:
+                            action = f"HOLD: {direction}"
 
                         print(
                             f"{label.upper()} | "
-                            f"MIC {angle} deg | "
-                            f"{direction} | "
-                            f"PAN {before:.2f} -> "
-                            f"{target:.2f} us",
+                            f"MIC {angle}° | "
+                            f"{action} | "
+                            f"PAN {before:.2f} -> {target:.2f} us",
                             flush=True,
                         )
 
