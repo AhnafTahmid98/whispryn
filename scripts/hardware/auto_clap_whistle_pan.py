@@ -9,6 +9,7 @@ import time
 import urllib.request
 
 import usb.core
+from respeaker_leds import Ring
 
 # Existing Whispryn dashboard
 URL = "http://127.0.0.1:8765/api/status"
@@ -187,7 +188,9 @@ def main():
         read_angle(mic)
 
         pan = Pan()
+        leds = None
         try:
+            leds = Ring(mic)
             print("WHISPRYN AUTONOMOUS PAN", flush=True)
             print("REAL HARDWARE OUTPUT ENABLED", flush=True)
             print("Starting PAN at 1866.44 us", flush=True)
@@ -207,6 +210,7 @@ def main():
             armed = False
             quiet_since = None
             previous_label = None
+            led_hold_until = 0.0
             print("IDLE: waiting for 'hey'", flush=True)
 
             while True:
@@ -268,6 +272,16 @@ def main():
                             else:
                                 action = f"HOLD: {direction}"
 
+                            led_state = (
+                                "LIMIT"
+                                if action.startswith("OUT_OF_PAN_RANGE")
+                                else direction
+                                if direction in ("RIGHT", "LEFT", "FRONT")
+                                else "UNCLEAR"
+                            )
+                            leds.show(led_state)
+                            led_hold_until = time.monotonic() + 1.5
+
                             print(
                                 f"{label.upper()} | MIC {angle}° | {action} | "
                                 f"PAN {before:.2f} -> {target:.2f} us",
@@ -288,10 +302,19 @@ def main():
                     print(f"Model: {label}", flush=True)
                     previous_label = label
 
+                if active_deadline is None:
+                    leds.show("IDLE")
+                elif time.monotonic() >= led_hold_until:
+                    leds.show("ACTIVE")
+
                 time.sleep(0.15)
 
         finally:
-            pan.stop()
+            try:
+                pan.stop()
+            finally:
+                if leds is not None:
+                    leds.restore()
             print(
                 "PAN PWM OFF. TILT unchanged.",
                 flush=True,
