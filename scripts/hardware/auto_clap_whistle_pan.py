@@ -34,13 +34,23 @@ I2C_SLAVE = 0x0703
 
 
 def side_of(angle):
-    """Classify a measured microphone direction."""
-    matches = [
-        side
-        for side, center in REFS.items()
-        if abs((angle - center + 180) % 360 - 180) <= ZONE_DEG
-    ]
-    return matches[0] if len(matches) == 1 else "UNCLEAR"
+    """Use measured front-facing direction zones.
+
+    Unvalidated rear directions must not command PAN.
+    """
+    if not 0 <= angle < 360:
+        return "UNCLEAR"
+
+    if 0 <= angle <= 70:
+        return "RIGHT"
+
+    if 75 <= angle <= 108:
+        return "FRONT"
+
+    if 113 <= angle <= 165:
+        return "LEFT"
+
+    return "UNCLEAR"
 
 
 def direction_decision(angles):
@@ -251,6 +261,14 @@ def main():
                             and len(angles) == 6
                         ):
                             direction = direction_decision(angles)
+
+                            print(
+                                f"\nSOUND: {label.upper()} | "
+                                f"ANGLES: {list(angles)} | "
+                                f"SIDES: {[side_of(a) for a in angles]} | "
+                                f"DECISION: {direction}",
+                                flush=True,
+                            )
                             before = pan.position
 
                             if direction == "RIGHT":
