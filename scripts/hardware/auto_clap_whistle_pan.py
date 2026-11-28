@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""WHISPRYN: real-hardware autonomous clap/whistle PAN tracking."""
+
+import collections
+import fcntl
+import json
+import os
+import time
+import urllib.request
+
+import usb.core
+
+# Existing Whispryn dashboard
+URL = "http://127.0.0.1:8765/api/status"
+
+# Calibrated PAN values (microseconds)
+CENTER = 1866.44
+RIGHT_LIMIT = 871.0
+LEFT_LIMIT = 2506.0
+STEP_US = 20.0
+
+# Measured ReSpeaker directions
+REFS = {
+    "RIGHT": 44.5,
+    "FRONT": 90.0,
+    "LEFT": 130.0,
+}
+
+ZONE_DEG = 18.0
+COOLDOWN_S = 3.5
+I2C_SLAVE = 0x0703
+
+
+def side_of(angle):
+    """Classify a measured microphone direction."""
+    matches = [
+        side
+        for side, center in REFS.items()
+        if abs((angle - center + 180) % 360 - 180) <= ZONE_DEG
+    ]
+    return matches[0] if len(matches) == 1 else "UNCLEAR"
+
+
+def direction_decision(angles):
+    """Require four of six recent readings to agree."""
+    if len(angles) < 6:
+        return "UNCLEAR"
+
+    counts = collections.Counter(side_of(a) for a in angles)
+    direction, count = counts.most_common(1)[0]
+
+    if direction == "UNCLEAR" or count < 4:
+        return "UNCLEAR"
+
+    return direction
+
+
+class Pan:
+    """Control PCA9685 PAN channel 0 without changing TILT."""
+
+    def __init__(self):
+        self.fd = os.open("/dev/i2c-1", os.O_RDWR)
+
+        try:
+            fcntl.ioctl(self.fd, I2C_SLAVE, 0x40)
+
+            os.write(self.fd, bytes([0xFE]))
+            prescale = os.read(self.fd, 1)[0]
+
+            if prescale != 0x79:
+                raise RuntimeError(
+                    f"Unexpected PWM prescale: {prescale:#x}; "
+                    "expected 0x79 for nominal 50 Hz"
+                )
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+        self.position = CENTER
+
+    def write_reg(self, reg, value):
+        os.write(self.fd, bytes([reg, value]))
+
+    def set_pulse(self, pulse):
+        if not RIGHT_LIMIT <= pulse <= LEFT_LIMIT:
+            raise ValueError(f"PAN outside limits: {pulse}")
+
+        ticks = round(pulse * 4096 * 50 / 1_000_000)
+
+        # PCA9685 channel 0 only.
+        # This clears FULL_OFF and enables a positioning pulse.
+        for reg, value in (
+            (0x06, 0),
+            (0x07, 0),
+            (0x08, ticks & 255),
+            (0x09, (ticks >> 8) & 15),
+        ):
+            self.write_reg(reg, value)
+
+        self.position = pulse
+
+    def stop(self):
+        try:
+            # FULL_OFF for PAN only.
+            self.write_reg(0x09, 0x10)
+        finally:
+            os.close(self.fd)
+
+
+def model_label():
+    """Read the existing trained Random Forest model."""
+    with urllib.request.urlopen(URL, timeout=1.5) as response:
+        state = json.load(response)
+
+    if state.get("status") != "Listening" or state.get("error"):
+        raise RuntimeError(
+            "Dashboard not listening: "
+            + str(state.get("error") or state.get("status"))
+        )
+
+    return state.get("rf_name")
+
+
+def read_angle(mic):
+    data = mic.ctrl_transfer(
+        0xC0, 0, 0xC0, 21, 8, timeout=1000
+    )
+
+    if len(data) != 8:
+        raise RuntimeError("Incomplete ReSpeaker response")
+
+    angle = int.from_bytes(data[:4], "little", signed=True)
+
+    if not 0 <= angle <= 359:
+        raise RuntimeError(f"Invalid microphone angle: {angle}")
+
+    return angle
+
+
+def main():
+    # Prevent a second instance of this program.
+    lock_fd = os.open(
+        "/tmp/whispryn-auto-pan.lock",
+        os.O_CREAT | os.O_RDWR,
+        0o600,
+    )
+    try:
+        fcntl.flock(
+            lock_fd,
+            fcntl.LOCK_EX | fcntl.LOCK_NB,
+        )
+    except BlockingIOError:
+        os.close(lock_fd)
+        raise RuntimeError("Auto-PAN controller already running")
+
+    try:
+        label = model_label()
+        if label not in ("background", "clap", "hey", "whistle"):
+            raise RuntimeError("Random Forest is not ready")
+
+        mic = usb.core.find(
+            idVendor=0x2886,
+            idProduct=0x0018,
+        )
+
+        if mic is None:
+            raise RuntimeError("ReSpeaker not found")
+
+        read_angle(mic)
+
+        pan = Pan()
+        try:
+            print("WHISPRYN AUTONOMOUS PAN", flush=True)
+            print("REAL HARDWARE OUTPUT ENABLED", flush=True)
+            print("Starting PAN at 1866.44 us", flush=True)
+            print("TILT will not be commanded", flush=True)
+
+            pan.set_pulse(CENTER)
+
+            angles = collections.deque(maxlen=6)
+            last_event = -1e9
+
+            # Require a quiet/non-target interval before
+            # accepting the first clap or whistle.
+            armed = False
+            reset_since = None
+            previous_label = None
+
+            while True:
+                angle = read_angle(mic)
+                angles.append(angle)
+
+                label = model_label()
+                now = time.monotonic()
+
+                target_sound = label in ("clap", "whistle")
+
+                if not target_sound:
+                    if reset_since is None:
+                        reset_since = now
+                    elif now - reset_since >= 1.0:
+                        armed = True
+
+                else:
+                    reset_since = None
+
+                    if (
+                        armed
+                        and now - last_event >= COOLDOWN_S
+                        and len(angles) == 6
+                    ):
+                        direction = direction_decision(angles)
+                        before = pan.position
+
+                        if direction == "RIGHT":
+                            target = max(
+                                RIGHT_LIMIT,
+                                before - STEP_US,
+                            )
+
+                        elif direction == "LEFT":
+                            target = min(
+                                LEFT_LIMIT,
+                                before + STEP_US,
+                            )
+
+                        else:
+                            target = before
+
+                        if target != before:
+                            pan.set_pulse(target)
+
+                        print(
+                            f"{label.upper()} | "
+                            f"MIC {angle} deg | "
+                            f"{direction} | "
+                            f"PAN {before:.2f} -> "
+                            f"{target:.2f} us",
+                            flush=True,
+                        )
+
+                        last_event = now
+                        armed = False
+                        angles.clear()
+
+                if label != previous_label:
+                    print(f"Model: {label}", flush=True)
+                    previous_label = label
+
+                time.sleep(0.15)
+
+        finally:
+            pan.stop()
+            print(
+                "PAN PWM OFF. TILT unchanged.",
+                flush=True,
+            )
+
+    finally:
+        os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nStopped by operator.")
+    except Exception as exc:
+        raise SystemExit(f"AUTO-PAN STOPPED: {exc}")
