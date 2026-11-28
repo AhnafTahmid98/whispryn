@@ -28,6 +28,7 @@ REFS = {
 
 ZONE_DEG = 18.0
 COOLDOWN_S = 2.0
+ACTIVE_WINDOW_S = 30.0
 I2C_SLAVE = 0x0703
 
 
@@ -109,7 +110,7 @@ class Pan:
 
 def move_pan_smooth(pan, target):
     """Ramp PWM commands at a bounded rate."""
-    RATE_US_PER_SEC = 120.0
+    RATE_US_PER_SEC = 180.0
     UPDATE_S = 0.02
     target = max(RIGHT_LIMIT, min(LEFT_LIMIT, target))
 
@@ -201,77 +202,87 @@ def main():
             angles = collections.deque(maxlen=6)
             last_event = -1e9
 
-            # Require a quiet/non-target interval before
-            # accepting the first clap or whistle.
+            # One HEY starts a 30-second active session.
+            active_deadline = None
             armed = False
-            reset_since = None
+            quiet_since = None
             previous_label = None
+            print("IDLE: waiting for 'hey'", flush=True)
 
             while True:
                 angle = read_angle(mic)
-
                 label = model_label()
                 now = time.monotonic()
 
-                target_sound = label in ("clap", "whistle")
-
-                if not target_sound:
+                if active_deadline is not None and now >= active_deadline:
+                    active_deadline = None
+                    armed = False
+                    quiet_since = None
                     angles.clear()
-                    if reset_since is None:
-                        reset_since = now
-                    elif now - reset_since >= 1.0:
-                        armed = True
+                    print("IDLE: 30 seconds without an accepted sound", flush=True)
 
-                else:
-                    reset_since = None
-                    angles.append(angle)
+                # Only a new HEY wakes or refreshes the session.
+                if label == "hey" and previous_label != "hey":
+                    active_deadline = now + ACTIVE_WINDOW_S
+                    armed = False
+                    quiet_since = None
+                    angles.clear()
+                    print("WAKE: ACTIVE for 30 seconds", flush=True)
 
-                    if (
-                        armed
-                        and now - last_event >= COOLDOWN_S
-                        and len(angles) == 6
-                    ):
-                        direction = direction_decision(angles)
-                        before = pan.position
-
-                        if direction == "RIGHT":
-                            requested = before - STEP_US
-
-                        elif direction == "LEFT":
-                            requested = before + STEP_US
-
-                        else:
-                            requested = before
-
-                        target = max(RIGHT_LIMIT, min(LEFT_LIMIT, requested))
-
-                        if direction == "RIGHT" and before <= RIGHT_LIMIT + 0.01:
-                            action = "OUT_OF_PAN_RANGE: RIGHT"
-
-                        elif direction == "LEFT" and before >= LEFT_LIMIT - 0.01:
-                            action = "OUT_OF_PAN_RANGE: LEFT"
-
-                        elif target != before:
-                            move_pan_smooth(pan, target)
-                            action = f"MOVING {direction}"
-
-                        elif direction == "BACK":
-                            action = "BACK: OUTSIDE TRACKING AREA"
-
-                        else:
-                            action = f"HOLD: {direction}"
-
-                        print(
-                            f"{label.upper()} | "
-                            f"MIC {angle}° | "
-                            f"{action} | "
-                            f"PAN {before:.2f} -> {target:.2f} us",
-                            flush=True,
-                        )
-
-                        last_event = now
-                        armed = False
+                elif active_deadline is not None:
+                    if label not in ("clap", "whistle"):
                         angles.clear()
+                        if quiet_since is None:
+                            quiet_since = now
+                        elif now - quiet_since >= 1.0:
+                            armed = True
+                    else:
+                        quiet_since = None
+                        if armed:
+                            angles.append(angle)
+
+                        if (
+                            armed
+                            and now - last_event >= COOLDOWN_S
+                            and len(angles) == 6
+                        ):
+                            direction = direction_decision(angles)
+                            before = pan.position
+
+                            if direction == "RIGHT":
+                                requested = before - STEP_US
+                            elif direction == "LEFT":
+                                requested = before + STEP_US
+                            else:
+                                requested = before
+
+                            target = max(RIGHT_LIMIT, min(LEFT_LIMIT, requested))
+
+                            if direction == "RIGHT" and before <= RIGHT_LIMIT + 0.01:
+                                action = "OUT_OF_PAN_RANGE: RIGHT"
+                            elif direction == "LEFT" and before >= LEFT_LIMIT - 0.01:
+                                action = "OUT_OF_PAN_RANGE: LEFT"
+                            elif target != before:
+                                move_pan_smooth(pan, target)
+                                action = f"MOVING {direction}"
+                            else:
+                                action = f"HOLD: {direction}"
+
+                            print(
+                                f"{label.upper()} | MIC {angle}° | {action} | "
+                                f"PAN {before:.2f} -> {target:.2f} us",
+                                flush=True,
+                            )
+
+                            # Restart inactivity timer only for an accepted direction.
+                            if direction in ("RIGHT", "LEFT", "FRONT"):
+                                active_deadline = time.monotonic() + ACTIVE_WINDOW_S
+
+                            last_event = time.monotonic()
+                            armed = False
+                            angles.clear()
+                else:
+                    angles.clear()
 
                 if label != previous_label:
                     print(f"Model: {label}", flush=True)
