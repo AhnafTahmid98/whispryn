@@ -17,7 +17,7 @@ URL = "http://127.0.0.1:8765/api/status"
 CENTER = 1866.44
 RIGHT_LIMIT = 871.0
 LEFT_LIMIT = 2506.0
-STEP_US = 20.0
+STEP_US = 40.0
 
 # Measured ReSpeaker directions
 REFS = {
@@ -27,7 +27,7 @@ REFS = {
 }
 
 ZONE_DEG = 18.0
-COOLDOWN_S = 3.5
+COOLDOWN_S = 2.0
 I2C_SLAVE = 0x0703
 
 
@@ -109,7 +109,7 @@ class Pan:
 
 def move_pan_smooth(pan, target):
     """Ramp PWM commands at a bounded rate."""
-    RATE_US_PER_SEC = 80.0
+    RATE_US_PER_SEC = 120.0
     UPDATE_S = 0.02
     target = max(RIGHT_LIMIT, min(LEFT_LIMIT, target))
 
@@ -192,6 +192,10 @@ def main():
             print("Starting PAN at 1866.44 us", flush=True)
             print("TILT will not be commanded", flush=True)
 
+            confirmation = input("Confirm PAN is physically at its calibrated center. ""Type CENTERED to enable: "
+            )
+            if confirmation != "CENTERED":
+                raise RuntimeError("PAN startup cancelled")
             pan.set_pulse(CENTER)
 
             angles = collections.deque(maxlen=6)
@@ -205,7 +209,6 @@ def main():
 
             while True:
                 angle = read_angle(mic)
-                angles.append(angle)
 
                 label = model_label()
                 now = time.monotonic()
@@ -213,6 +216,7 @@ def main():
                 target_sound = label in ("clap", "whistle")
 
                 if not target_sound:
+                    angles.clear()
                     if reset_since is None:
                         reset_since = now
                     elif now - reset_since >= 1.0:
@@ -220,6 +224,7 @@ def main():
 
                 else:
                     reset_since = None
+                    angles.append(angle)
 
                     if (
                         armed
