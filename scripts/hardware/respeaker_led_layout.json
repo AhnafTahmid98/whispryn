@@ -1,0 +1,8 @@
+{
+  "front": [11],
+  "front_right_to_right": [0, 1, 2],
+  "right_to_back_right": [3, 4],
+  "back": [5],
+  "back_left_to_left": [6, 7, 8],
+  "left_to_front_left": [9, 10]
+}
