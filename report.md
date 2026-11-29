@@ -1,62 +1,84 @@
-# WHISPRYN – Team Project Report
+# WHISPRYN – Final Project Report
 
-## 1. Project overview
+## 1. Project Overview
 
-WHISPRYN is an edge-AI prototype that recognises acoustic events and connects them to physical actions. The target sound classes are **clap, whistle, “hey” and background**. The intended responses are: a clap turns on an LED, a whistle starts sound-direction tracking with a servo, “hey” activates an attention mode, and background sound causes no action.
+WHISPRYN is an edge-AI system that recognises acoustic events and uses them to trigger intelligent actions. The project aims to recognise four sound classes: clap, whistle, “hey”, and background noise.
 
-The prototype uses a **Raspberry Pi 5** and a **ReSpeaker 4 Mic Array**. Audio processing and classification are designed to run locally on the Raspberry Pi.
+The system uses a Raspberry Pi 5 and a ReSpeaker 4-Mic Array. The planned actions include turning on an LED after a clap, using sound direction to control servo movement after a whistle, and activating an attention mode after hearing “hey”. Background noise should not trigger an action.
 
-## 2. System and implementation
+## 2. Implementation
 
-The team recorded audio using the ReSpeaker at 16 kHz with six channels. For the current feature-extraction experiment, channel index 2 (the third channel) was selected and converted to mono. The original recordings were kept separate from the mono files.
+The ReSpeaker microphone records six-channel audio at 16 kHz. For the machine-learning experiments, we selected one audio channel and converted the recordings into mono audio.
 
-The tested classification pipeline uses **Mel-Frequency Cepstral Coefficients (MFCCs)** and a **Random Forest Classifier**. The feature-extraction script calculates 13 MFCC coefficients and their mean and standard deviation for each recording. This gives 26 numerical features per recording. The Random Forest model uses these features to classify the four sound classes.
+We used Python for audio processing and machine learning. The main steps were:
 
-The project uses Python and libraries including SoundFile, Librosa, NumPy, Pandas and scikit-learn. Separate scripts support audio preparation, feature extraction, model training, evaluation, prediction and servo testing.
+- Preparing and converting the audio recordings into mono format.
+- Extracting Mel-Frequency Cepstral Coefficients (MFCCs).
+- Calculating the mean and standard deviation of 13 MFCCs, giving 26 features per recording.
+- Training and testing a Random Forest classification model.
+- Evaluating the model using recordings from different team members.
 
-## 3. Data collection and evaluation
+The project also used C++ for servo rotation control. The hardware integration connects the sound-related functions with physical movement. The project includes scripts for audio preparation, feature extraction, model training, evaluation, prediction and servo testing.
 
-The recording-level experiment described in this report used **68 recordings**: 36 recorded by Farhana and 32 recorded by Ahnaf. The recordings cover clap, whistle, “hey” and background. The dataset is still small and represents only two speakers.
+Main Python libraries included Librosa, SoundFile, NumPy, Pandas and scikit-learn.
 
-Two cross-person tests were performed:
+## 3. Dataset and Evaluation
 
-- Trained on Farhana’s recordings and tested on Ahnaf’s recordings: **100% (32/32)**.
-- Trained on Ahnaf’s recordings and tested on Farhana’s recordings: **97.22% (35/36)**.
+The experiments used 68 audio recordings:
 
-In the second test, one clap recording was classified as background. These results are encouraging for an early prototype, but they do not prove that the system will work reliably with different people, rooms or noise conditions. More varied recordings and independent testing are needed. Whistle recognition also needs further improvement.
+- Farhana: 36 recordings.
+- Ahnaf: 32 recordings.
 
-A separate window-based experiment produced lower cross-person results than the recording-level experiment. This indicates that performance depends on how audio is divided and evaluated. The two results should not be treated as directly equivalent.
+The recordings covered four classes: clap, whistle, hey and background.
 
-## 4. Team contributions
+We tested whether the model could recognise sounds from a different speaker. When training with Farhana’s recordings and testing with Ahnaf’s recordings, the model achieved 100% accuracy (32/32). When training with Ahnaf’s recordings and testing with Farhana’s recordings, it achieved 97.22% accuracy (35/36).
 
-The team members are **Ahnaf Tahmid, Farhana Faruk and Sayed Bhuiyan**.
+One clap recording was incorrectly classified as background. The results are promising, but the dataset is still small and does not prove reliable performance in every real-world environment. Whistle recognition also needs improvement. Window-based experiments produced lower accuracy than the recording-level experiments.
 
-- **Farhana Faruk:** Collected and recorded audio data for the four sound classes: clap, whistle, hey and background.
-Organised and prepared audio recordings for machine-learning experiments.
-Developed audio-processing scripts to convert six-channel recordings into mono audio.
-Worked on MFCC feature extraction using Python, Librosa, NumPy and Pandas.
-Developed and trained the Random Forest classification model with the team.
-Created and worked on scripts for model training, prediction and evaluation.
-Performed cross-person testing using recordings from different team members.
-Investigated classification errors
-Conducted recording-level and window-based model experiments.
-- **Ahnaf Tahmid:** I did 3d model, printing, assembly with sayed, servo calibration, compare google YAMNet pretrained with RF model trained by you and joining servo with data, live demo dashboard, camera config
-- **Sayed Bhuiyan:** Worked with Farhana on assembly and with Ahnaf on camera configuration.
+The team also compared the pretrained Google YAMNet model with the Random Forest model. Further testing is needed to evaluate their performance in different conditions.
 
-The team should confirm that this contribution list represents everyone’s work and add any missing tasks before submission.
+## 4. Team Contributions
 
-## 5. Use of AI tools
+**Farhana Faruk**
+- Collected and organised audio recordings.
+- Prepared and processed audio data, including mono conversion.
+- Extracted MFCC features.
+- Developed and trained the Random Forest model with the team.
+- Created scripts for feature extraction, training, prediction and evaluation.
+- Performed cross-person testing using recordings from different team members.
+- Investigated classification errors and conducted recording-level and window-based experiments.
 
-ChatGPT was used as a support tool during development and documentation. It helped explain code and machine-learning concepts, clarify audio-processing steps, troubleshoot development questions and improve the wording of project documentation. The team checked the implementation and is responsible for the final work. The reported accuracy values are from the team’s own model tests; AI-generated explanations were not used as experimental evidence.
+**Ahnaf Tahmid**
+- Worked on the 3D model design and 3D printing.
+- Worked with Sayed on assembly.
+- Calibrated the servos.
+- Compared the pretrained Google YAMNet model with the team's Random Forest model.
+- Worked on connecting servo movement with the project data.
+- Developed the live-demo dashboard.
+- Configured the camera.
 
-## 6. Repository and data
+**Sayed Bhuiyan**
+- Worked with Ahnaf on assembly.
+- Worked with Ahnaf on camera configuration.
 
-The repository should contain the source code, documentation and a small set of example audio files for the four classes. The full audio dataset should only be shared if all contributors have agreed and the recordings can be published safely. If the full dataset is stored separately, its exact location and access instructions must be added here:
+The team should confirm that this contribution list accurately describes everyone's work.
 
-**Full dataset location:** [Add the agreed storage location and access instructions, or state that the full dataset is included in the repository.]
+## 5. Use of AI Tools
 
-Private recordings, virtual environments, temporary files and outdated generated model files should not be included.
+ChatGPT was used as a support tool during development. It helped explain programming concepts, audio processing, machine-learning methods and troubleshooting steps. It also helped improve the clarity of project documentation.
 
-## 7. Conclusion and future work
+The team reviewed and tested the technical work. The reported evaluation results are based on the team's experiments.
 
-WHISPRYN demonstrates a local audio-classification workflow on Raspberry Pi 5. The current cross-person experiments show promising results for MFCC features and a Random Forest model on a small dataset. Future work includes collecting recordings from more speakers and environments, improving whistle recognition, testing with independent recordings, measuring false activations during long background periods, and completing reliable real-time integration of sound recognition with the LED and servo actions.
+## 6. Repository and Data
+
+The GitHub repository contains the project source code, documentation and selected example files.
+
+The full audio dataset is not included in this report. The team should provide the agreed storage location and access instructions for the full dataset, if it is required for assessment.
+
+Repository: https://github.com/AhnafTahmid98/whispryn
+
+## 7. Conclusion and Future Development
+
+WHISPRYN demonstrates how audio classification can be combined with embedded hardware to create an interactive system. The experiments showed promising results for recognising sounds from different speakers.
+
+Future development could include collecting more recordings from different speakers and environments, improving whistle recognition, testing the system in real time, reducing false detections and improving the integration of sound direction, LED and servo actions.
