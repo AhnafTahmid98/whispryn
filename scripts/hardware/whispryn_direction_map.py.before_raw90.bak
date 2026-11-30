@@ -1,0 +1,32 @@
+"""Whispryn calibrated 360-degree direction mapping."""
+
+# Provisional calibration:
+# Raw ReSpeaker FRONT median 65 -> graph FRONT 270
+OFFSET_DEG = 205
+
+
+def graph_angle(raw_angle):
+    if not isinstance(raw_angle, int) or not 0 <= raw_angle <= 359:
+        raise ValueError(f"Invalid DOA: {raw_angle}")
+
+    return (raw_angle + OFFSET_DEG) % 360
+
+
+def classify_graph(angle):
+    if not isinstance(angle, int) or not 0 <= angle <= 359:
+        raise ValueError(f"Invalid graph angle: {angle}")
+
+    if 250 <= angle <= 290:
+        return "FRONT"
+
+    if 111 <= angle <= 249:
+        return "RIGHT"
+
+    if 291 <= angle <= 359 or 0 <= angle <= 69:
+        return "LEFT"
+
+    return "BACK"
+
+
+def classify_raw(raw_angle):
+    return classify_graph(graph_angle(raw_angle))

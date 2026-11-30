@@ -33,14 +33,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 YAMNET_DIR = ROOT / "runtime/models/yamnet"
 RF_FILE = ROOT / "runtime/training/whispryn_rf_v2.joblib"
+VOSK_MODEL_DIR = ROOT / "runtime/models/vosk-model-small-en-us-0.15"
 LOG_FILE = ROOT / "runtime/logs/microphone.log"
+SERVO_TELEMETRY_FILE = Path("/dev/shm/whispryn_pan_telemetry.json")
 
 AUDIO_DEVICE = os.environ.get(
     "WHISPRYN_AUDIO_DEVICE", "plughw:2,0"
 )
 
 RATE = 16000
-CHUNK_SAMPLES = 8000
+CHUNK_SAMPLES = 4000  # 250 ms at 16 kHz
 RF_SAMPLES = RATE * 3
 
 GOOGLE_CLASSES = ["Clapping", "Whistling", "Speech"]
@@ -59,10 +61,13 @@ state = {
     "rf": [0.0, 0.0, 0.0, 0.0],
     "rf_name": "Waiting for audio",
     "history": [],
+    "sleep_seq": 0,
+    "wake_seq": 0,
     "rms": 0.0,
     "yamnet_ms": 0.0,
     "rf_ms": 0.0,
     "device": AUDIO_DEVICE,
+    "frame_seq": 0,
 }
 
 lock = threading.Lock()
@@ -155,6 +160,26 @@ def listen():
                 "Random Forest v2 model is missing."
             )
 
+        # Offline SLEEP recognition from the existing audio stream.
+        from vosk import Model, KaldiRecognizer, SetLogLevel
+
+        SetLogLevel(-1)
+
+        if not VOSK_MODEL_DIR.is_dir():
+            raise FileNotFoundError(
+                f"Missing Vosk model: {VOSK_MODEL_DIR}"
+            )
+
+        sleep_recognizer = KaldiRecognizer(
+            Model(str(VOSK_MODEL_DIR)),
+            RATE,
+            json.dumps(["hey", "sleep", "[unk]"]),
+        )
+        sleep_recognizer.SetWords(True)
+        sleep_seq = 0
+        wake_seq = 0
+        last_voice_command = {"hey": -1e9, "sleep": -1e9}
+
         # Load Google YAMNet.
         yamnet = Interpreter(
             model_path=str(yamnet_file),
@@ -218,6 +243,7 @@ def listen():
             )
 
             history = deque(maxlen=80)
+            frame_seq = 0
 
             while not stop.is_set():
 
@@ -225,6 +251,54 @@ def listen():
 
                 if raw is None:
                     break
+
+                # Voice commands come only from Vosk,
+                # never from Random Forest class labels.
+                if sleep_recognizer.AcceptWaveform(raw):
+                    result = json.loads(sleep_recognizer.Result())
+                    words = result.get("result", [])
+
+                    if len(words) == 1:
+                        word = words[0]
+                        command = str(word.get("word", "")).lower()
+                        confidence = float(word.get("conf", 0.0))
+                        duration = (
+                            float(word.get("end", 0))
+                            - float(word.get("start", 0))
+                        )
+                        now_voice = time.monotonic()
+
+                        if (
+                            command in ("hey", "sleep")
+                            and confidence >= 0.85
+                            and 0.12 <= duration <= 1.5
+                            and now_voice
+                            - last_voice_command[command] >= 1.2
+                        ):
+                            last_voice_command[command] = now_voice
+
+                            if command == "hey":
+                                wake_seq += 1
+                                set_state(wake_seq=wake_seq)
+                                print(
+                                    f"VOICE COMMAND HEY #{wake_seq}",
+                                    flush=True
+                                )
+                            else:
+                                sleep_seq += 1
+                                set_state(sleep_seq=sleep_seq)
+                                print(
+                                    f"VOICE COMMAND SLEEP #{sleep_seq}",
+                                    flush=True
+                                )
+
+                        elif command in ("hey", "sleep"):
+                            print(
+                                f"VOICE REJECTED {command}: "
+                                f"confidence={confidence:.2f} "
+                                f"duration={duration:.2f}s",
+                                flush=True
+                            )
 
                 # Convert PCM audio into float samples.
                 part = np.frombuffer(
@@ -329,7 +403,9 @@ def listen():
                     ) * 1000
 
                 # Update the dashboard.
+                frame_seq += 1
                 set_state(
+                    frame_seq=frame_seq,
                     status="Listening",
                     error="",
                     top=top,
@@ -684,6 +760,47 @@ canvas {
     margin-top: 6px;
 }
 
+
+.servo-overview {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 18px;
+}
+.servo-movement {
+    font-size: 22px;
+    font-weight: 750;
+    margin-top: 6px;
+    overflow-wrap: anywhere;
+}
+.servo-scale-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #78889b;
+    gap: 8px;
+    margin-top: 17px;
+}
+.servo-scale {
+    height: 11px;
+    border-radius: 12px;
+    background: #e7edf5;
+    position: relative;
+    margin-top: 8px;
+}
+.servo-scale span {
+    display: block;
+    position: absolute;
+    top: -4px;
+    width: 7px;
+    height: 19px;
+    border-radius: 7px;
+    background: #153f83;
+    transform: translateX(-50%);
+    left: 50%;
+    transition: left .12s linear;
+}
+
 footer {
     margin-top: 22px;
     color: #73839a;
@@ -768,7 +885,7 @@ footer {
     </div>
 
     <div class="note">
-        Audio processed locally · No servo control
+        Audio processed locally · Servo data is read-only
     </div>
 
 </div>
@@ -849,6 +966,36 @@ footer {
                 Camera Module 2 NoIR · 640 × 360 · 10 FPS
                 · Live preview only
             </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h3>Live PAN tracking</h3>
+                <span class="small-tag" id="servoStatus">Offline</span>
+            </div>
+            <div class="servo-overview">
+                <div>
+                    <span class="metric-label">MOTOR MOVEMENT</span>
+                    <div class="servo-movement" id="servoMotion">—</div>
+                </div>
+                <div>
+                    <span class="metric-label">LAST SOUND / ZONE</span>
+                    <div class="servo-movement" id="servoLast">—</div>
+                </div>
+            </div>
+            <div class="info">
+                <div>Live ReSpeaker RAW<strong id="servoRaw">—</strong></div>
+                <div>Live graph angle<strong id="servoGraph">—</strong></div>
+                <div>Last event error from 90°<strong id="servoError">—</strong></div>
+                <div>Last event RAW / zone<strong id="servoEvent">—</strong></div>
+                <div>Commanded PAN pulse<strong id="servoPWM">—</strong></div>
+                <div>Target PAN pulse<strong id="servoTarget">—</strong></div>
+            </div>
+            <div class="servo-scale-head">
+                <span>RIGHT limit</span><span>Commanded PAN position</span><span>LEFT limit</span>
+            </div>
+            <div class="servo-scale"><span id="servoPointer"></span></div>
+            <div class="below">Live RAW is the ReSpeaker DOA estimate, which can be stale during silence. Motor values are commanded PWM microseconds, not measured physical rotation degrees. The C++ process controls the servo; this dashboard only displays telemetry.</div>
         </div>
 
         <div class="card">
@@ -1120,6 +1267,51 @@ function drawGraph(history) {
 }
 
 
+
+// Fast, lightweight C++ tracking telemetry, separate from audio charts.
+async function updateServo() {
+    const el = (id) => document.getElementById(id);
+    try {
+        const response = await fetch("/api/servo", {cache: "no-store"});
+        if (!response.ok) throw new Error("Servo HTTP " + response.status);
+        const s = await response.json();
+        if (!s.online) {
+            el("servoStatus").textContent = "C++ offline";
+            for (const id of ["servoMotion", "servoLast", "servoRaw",
+                 "servoGraph", "servoError", "servoEvent", "servoPWM",
+                 "servoTarget"]) el(id).textContent = "—";
+            el("servoPointer").style.left = "50%";
+            return;
+        }
+        const degrees = (v) => Number.isFinite(Number(v)) && v !== null
+            ? Number(v).toFixed(0) + "°" : "—";
+        const us = (v) => Number.isFinite(Number(v)) && v !== null
+            ? Number(v).toFixed(1) + " µs" : "—";
+        el("servoStatus").textContent = s.state || "Connected";
+        el("servoMotion").textContent = s.motor_direction || "HOLD";
+        el("servoLast").textContent = s.last_sound === "NONE"
+            ? "Awaiting event" : String(s.last_sound).toUpperCase();
+        el("servoRaw").textContent = degrees(s.live_raw_deg);
+        el("servoGraph").textContent = degrees(s.live_graph_deg);
+        el("servoError").textContent = s.event_error_deg == null
+            ? "—" : (Number(s.event_error_deg) >= 0 ? "+" : "")
+                + degrees(s.event_error_deg);
+        el("servoEvent").textContent = s.event_raw_deg == null
+            ? "—" : degrees(s.event_raw_deg) + " · " + (s.last_zone || "—");
+        el("servoPWM").textContent = us(s.pan_pwm_us);
+        el("servoTarget").textContent = us(s.pan_target_us);
+        const lo = Number(s.pan_right_limit_us), hi = Number(s.pan_left_limit_us);
+        const pos = Number(s.pan_pwm_us);
+        if (hi > lo && Number.isFinite(pos)) {
+            const percent = Math.max(0, Math.min(100,
+                100 * (pos - lo) / (hi - lo)));
+            el("servoPointer").style.left = percent + "%";
+        }
+    } catch (e) {
+        el("servoStatus").textContent = "Telemetry disconnected";
+    }
+}
+
 // Update the dashboard from the Raspberry Pi
 async function update() {
 
@@ -1207,6 +1399,8 @@ async function update() {
 
 update();
 setInterval(update, 1000);
+updateServo();
+setInterval(updateServo, 250);
 
 window.addEventListener("resize", update);
 
@@ -1221,6 +1415,22 @@ window.addEventListener("resize", update);
 # 6. WEB SERVER
 # -----------------------------------------
 
+
+
+def read_servo_telemetry():
+    """Read-only C++ PAN telemetry; stale files must show offline."""
+    try:
+        stat = SERVO_TELEMETRY_FILE.stat()
+        if time.time() - stat.st_mtime > 3.0:
+            return {"online": False, "state": "OFFLINE"}
+        telemetry = json.loads(SERVO_TELEMETRY_FILE.read_text())
+        if not isinstance(telemetry, dict):
+            raise ValueError("Invalid servo telemetry")
+        telemetry["online"] = True
+        return telemetry
+    except (OSError, ValueError, TypeError):
+        return {"online": False, "state": "OFFLINE"}
+
 class Dashboard(BaseHTTPRequestHandler):
 
     def do_GET(self):
@@ -1229,6 +1439,10 @@ class Dashboard(BaseHTTPRequestHandler):
 
             content = HOME.encode("utf-8")
             content_type = "text/html; charset=utf-8"
+
+        elif self.path == "/api/servo":
+            content = json.dumps(read_servo_telemetry()).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
 
         elif self.path == "/api/status":
 

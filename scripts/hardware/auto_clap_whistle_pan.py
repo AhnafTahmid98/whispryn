@@ -55,11 +55,68 @@ class Pan:
             os.write(self.fd, bytes([0xFE]))
             prescale = os.read(self.fd, 1)[0]
 
+            if prescale == 0x1E:
+                print(
+                    "PCA9685 reset detected: configuring 50 Hz",
+                    flush=True
+                )
+
+                # Do not change global frequency while
+                # any channel is actively outputting PWM.
+                for channel in range(16):
+                    reg = 0x09 + 4 * channel
+                    os.write(self.fd, bytes([reg]))
+                    off_high = os.read(self.fd, 1)[0]
+
+                    if not (off_high & 0x10):
+                        raise RuntimeError(
+                            f"Channel {channel} is not FULL_OFF. "
+                            "Refusing global frequency change."
+                        )
+
+                os.write(self.fd, bytes([0x00]))
+                mode = os.read(self.fd, 1)[0]
+
+                if mode & 0x40:
+                    raise RuntimeError(
+                        "External oscillator selected; "
+                        "automatic initialization refused"
+                    )
+
+                # Enter sleep before updating PRE_SCALE.
+                sleep_mode = (mode & 0x7F) | 0x10
+                os.write(
+                    self.fd, bytes([0x00, sleep_mode])
+                )
+                time.sleep(0.01)
+
+                os.write(
+                    self.fd, bytes([0xFE, 0x79])
+                )
+
+                # Wake oscillator and restart PWM logic.
+                awake_mode = sleep_mode & ~0x10
+                os.write(
+                    self.fd, bytes([0x00, awake_mode])
+                )
+                time.sleep(0.01)
+
+                os.write(
+                    self.fd, bytes([0x00, awake_mode | 0x80])
+                )
+
+                os.write(self.fd, bytes([0xFE]))
+                prescale = os.read(self.fd, 1)[0]
+
             if prescale != 0x79:
                 raise RuntimeError(
-                    f"Unexpected PWM prescale: {prescale:#x}; "
-                    "expected 0x79 for nominal 50 Hz"
+                    f"PCA9685 initialization failed: {prescale:#x}"
                 )
+
+            print(
+                "PCA9685 READY: 50 Hz",
+                flush=True
+            )
         except BaseException:
             os.close(self.fd)
             raise
