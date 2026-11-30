@@ -14,7 +14,6 @@ dataset_mono_test/
 processed_audio/
 
 # Temporary and generated files
-*.png
 *.tmp
 
 # Old dataset CSV
